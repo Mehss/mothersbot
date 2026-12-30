@@ -199,25 +199,29 @@ class DiscordBot(commands.Bot):
                         f"Failed to load extension {extension}\n{exception}"
                     )
 
-    def seconds_until(hours, minutes):
-        given_time = datetime.time(hours, minutes, tzinfo=ZoneInfo("Asia/Jakarta"))
-        now = datetime.datetime.now()
-        future_exec = datetime.datetime.combine(now, given_time)
-        if (future_exec - now).days < 0:  # If we are past the execution, it will take place tomorrow
-            future_exec = datetime.datetime.combine(now + datetime.timedelta(days=1), given_time) # days always >= 0
-
-        return (future_exec - now).total_seconds()
-
-    @tasks.loop(hours=24)
+    # Runs every day at 00:05 Jakarta time; discord.py works out the wait itself
+    @tasks.loop(time=datetime.time(0, 5, tzinfo=ZoneInfo("Asia/Jakarta")))
     async def calendar_update(self) -> None:
         """
         Change the calendar date
         """
-        await asyncio.sleep(self.seconds_until(24, 5))
-        channel = self.get_channel(1587755731996770315)
-        date = await get_date(datetime.datetime.now(ZoneInfo("Asia/Jakarta")))
-        session_code = await get_session_code(datetime.datetime.now(ZoneInfo("Asia/Jakarta")))
-        await channel.edit(name=f"📅 {session_code} {date}")
+        # An uncaught error would stop the task for good, so it's logged and tomorrow's run still happens
+        try:
+            now = datetime.datetime.now(ZoneInfo("Asia/Jakarta"))
+            channel = self.get_channel(1587755731996770315) or await self.fetch_channel(1587755731996770315)
+            date = await get_date(now)
+            session_code = await get_session_code(now)
+            await channel.edit(name=f"📅 {session_code} {date}")
+            self.logger.info(f"Calendar updated to {session_code} {date}")
+        except Exception as e:
+            self.logger.error(f"Calendar update failed\n{type(e).__name__}: {e}")
+
+    @calendar_update.before_loop
+    async def before_calendar_update(self) -> None:
+        """
+        Before starting the calendar task, we make sure the bot is ready
+        """
+        await self.wait_until_ready()
 
     @tasks.loop(minutes=5.0)
     async def status_task(self) -> None:
@@ -260,6 +264,7 @@ class DiscordBot(commands.Bot):
         await self.load_cogs()
         await self.auto_sync()
         self.status_task.start()
+        self.calendar_update.start()
         self.database = DatabaseManager(
             connection=await aiosqlite.connect(
                 f"{os.path.realpath(os.path.dirname(__file__))}/database/database.db"
