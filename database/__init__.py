@@ -454,6 +454,45 @@ class DatabaseManager:
         await self.connection.commit()
         return {"title": result[0], "timecode": result[1]}
 
+    async def get_session_gms(self, link: str) -> list[str] | None:
+        """
+        This function will get the GMs of a session report.
+
+        :param link: The link to the report's message.
+        :return: The user IDs of the report's GMs, or None if there is no report for the link.
+        """
+        rows = await self.connection.execute(
+            "SELECT 1 FROM session_reports WHERE link=?", (link,)
+        )
+        async with rows as cursor:
+            if await cursor.fetchone() is None:
+                return None
+        rows = await self.connection.execute(
+            "SELECT user FROM session_participants WHERE session=? AND role='gm'", (link,)
+        )
+        async with rows as cursor:
+            return [row[0] for row in await cursor.fetchall()]
+
+    async def delete_session_report(self, link: str) -> bool:
+        """
+        This function will delete a session report and its participants.
+
+        :param link: The link to the report's message.
+        :return: True if a report was deleted, False if there was none for the link.
+        """
+        try:
+            await self.connection.execute(
+                "DELETE FROM session_participants WHERE session=?", (link,)
+            )
+            rows = await self.connection.execute(
+                "DELETE FROM session_reports WHERE link=?", (link,)
+            )
+            await self.connection.commit()
+        except Exception:
+            await self.connection.rollback()
+            raise
+        return rows.rowcount > 0
+
     async def get_play_counts(self, server_id: int) -> list[tuple[str, int]]:
         """
         This function will count the sessions every user has played in as a player in a server.

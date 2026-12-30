@@ -6,6 +6,7 @@ Description:
 Version: 6.5.0
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ import datetime
 from zoneinfo import ZoneInfo
 
 
+from cogs.calendar import get_date, get_session_code
 from database import DatabaseManager
 
 load_dotenv()
@@ -211,8 +213,11 @@ class DiscordBot(commands.Bot):
         """
         Change the calendar date
         """
-        statuses = ["Is Asleep"]
-        await self.change_presence(activity=discord.Game(random.choice(statuses)))
+        await asyncio.sleep(self.seconds_until(24, 5))
+        channel = self.get_channel(1587755731996770315)
+        date = await get_date(datetime.datetime.now(ZoneInfo("Asia/Jakarta")))
+        session_code = await get_session_code(datetime.datetime.now(ZoneInfo("Asia/Jakarta")))
+        await channel.edit(name=f"📅 {session_code} {date}")
 
     @tasks.loop(minutes=5.0)
     async def status_task(self) -> None:
@@ -231,8 +236,7 @@ class DiscordBot(commands.Bot):
 
     async def auto_sync(self) -> None:
         """
-        Syncs the slash commands globally, so Discord shows exactly the commands of the loaded cogs,
-        then removes the per-server copies left by `sync guild`, so commands don't show up twice.
+        Syncs the slash commands globally, so Discord shows exactly the commands of the loaded cogs.
         A failed sync is logged and doesn't stop the bot from starting.
         """
         try:
@@ -240,17 +244,6 @@ class DiscordBot(commands.Bot):
             self.logger.info(f"Synced {len(synced)} slash commands globally")
         except discord.HTTPException as e:
             self.logger.error(f"Failed to sync slash commands globally\n{type(e).__name__}: {e}")
-
-        # The guild cache isn't filled yet in setup_hook, so ask Discord for the servers
-        async for guild in self.fetch_guilds(limit=None):
-            try:
-                self.tree.clear_commands(guild=guild)
-                await self.tree.sync(guild=guild)
-            except discord.HTTPException as e:
-                self.logger.error(
-                    f"Failed to unsync slash commands in {guild.name} (ID: {guild.id})\n{type(e).__name__}: {e}"
-                )
-        self.logger.info("Removed per-server slash commands")
 
     async def setup_hook(self) -> None:
         """

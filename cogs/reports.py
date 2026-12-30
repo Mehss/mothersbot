@@ -27,61 +27,29 @@ from database import Character
 class Report(commands.Cog, name="report"):
     def __init__(self, bot) -> None:
         self.bot = bot
+    # async def register(self, context: Context, alias: str, *, charname: str) -> None:
+    #     """
+    #     Registers the alias and character name of the command's author, replacing any earlier ones.
 
+    #     :param context: The hybrid command context.
+    #     :param alias: The alias of the user.
+    #     :param charname: The name of the user's character.
+    #     """
+    #     alias = alias.strip()
+    #     charname = charname.strip()
+    #     if not alias or not charname:
+    #         embed = discord.Embed(
+    #             description="Both the alias and the character name are needed.", color=0xE02B2B
+    #         )
+    #         await context.send(embed=embed)
+    #         return
 
-    async def get_char_or_reply(self, context: Context) -> Character | None:
-        """
-        Gets the character of the command's author, telling them why if there is none.
-
-        :param context: The hybrid command context.
-        :return: The character, or None if the command wasn't used in a server or the author has no character.
-        """
-        if context.guild is None:
-            embed = discord.Embed(
-                description="This command can only be used in a server.", color=0xE02B2B
-            )
-            await context.send(embed=embed)
-            return None
-        char = await self.bot.database.get_character(context.author.id, context.guild.id)
-        if char is None:
-            embed = discord.Embed(
-                description="You don't have a character yet, use `add` with your sheet link first.",
-                color=0xE02B2B,
-            )
-            await context.send(embed=embed)
-        return char
-
-    @commands.hybrid_command(
-        name="register",
-        description="Register your alias and character name.",
-    )
-    @app_commands.describe(
-        alias="Your alias.",
-        charname="The name of your character.",
-    )
-    async def register(self, context: Context, alias: str, *, charname: str) -> None:
-        """
-        Registers the alias and character name of the command's author, replacing any earlier ones.
-
-        :param context: The hybrid command context.
-        :param alias: The alias of the user.
-        :param charname: The name of the user's character.
-        """
-        alias = alias.strip()
-        charname = charname.strip()
-        if not alias or not charname:
-            embed = discord.Embed(
-                description="Both the alias and the character name are needed.", color=0xE02B2B
-            )
-            await context.send(embed=embed)
-            return
-
-        await self.bot.database.register_user(context.author.id, alias, charname)
-        embed = discord.Embed(
-            description=f"Registered **{alias}** as **{charname}**.",
-            color=0x57F287,
-        )
-        await context.send(embed=embed)
+    #     await self.bot.database.register_user(context.author.id, alias, charname)
+    #     embed = discord.Embed(
+    #         description=f"Registered **{alias}** as **{charname}**.",
+    #         color=0x57F287,
+    #     )
+    #     await context.send(embed=embed)
 
     async def resolve_post(self, context: Context, link: str | None) -> tuple[int, int, int] | None:
         """
@@ -121,19 +89,18 @@ class Report(commands.Cog, name="report"):
         description="Save a session report from a linked post.",
     )
     @app_commands.describe(
-        link="Link to the report post. Its author is the GM, the users it mentions are the players.",
+        links="Link to the report post first, then any extra links (recording, log), separated by spaces.",
         title="The session title.",
         timecode="The timecode of the session.",
-        additional_links="More links to save with the report, e.g. a recording or a log, separated by spaces.",
         additional_gms="More GMs who ran the session, as mentions, e.g. @Ripley @Bishop.",
     )
     async def sesrep(
         self,
         context: Context,
-        link: str,
+        links: str,
         title: str,
         timecode: str,
-        additional_links: str | None = None,
+        # additional_links: str | None = None,
         additional_gms: str | None = None,
     ) -> None:
         """
@@ -141,14 +108,13 @@ class Report(commands.Cog, name="report"):
         and every user mentioned in it as a player.
 
         :param context: The hybrid command context.
-        :param link: The link to the report's message.
+        :param links: The link to the report's message.
         :param title: The session title, saved as the report's title.
         :param timecode: The timecode of the session.
-        :param additional_links: More links to save with the report, separated by spaces or commas.
         :param additional_gms: More users to save as GMs of the session, as mentions or user IDs.
         """
         # Slash command options can't hold lists, so both are given as text and split here
-        extra_links = [url for url in dict.fromkeys(re.split(r"[\s,]+", additional_links or "")) if url]
+        session_links = [url for url in dict.fromkeys(re.split(r"[\s,]+", links or "")) if url]
         # A GM can be given as a mention (<@123>) or a plain user ID, but not a role mention (<@&123>)
         extra_gm_ids = list(dict.fromkeys(
             int(mention or user_id)
@@ -156,7 +122,7 @@ class Report(commands.Cog, name="report"):
                 r"<@!?(\d+)>|(?<![@&!\d])(\d{15,20})(?!\d)", additional_gms or ""
             )
         ))
-        post = await self.resolve_post(context, link)
+        post = await self.resolve_post(context, session_links[0] if session_links else None)
         if post is None:
             return
         _, channel_id, message_id = post
@@ -167,14 +133,14 @@ class Report(commands.Cog, name="report"):
             message = await channel.fetch_message(message_id)
         except discord.NotFound:
             embed = discord.Embed(
-                description="I couldn't find that post. It may have been deleted.",
+                description="Post not found.",
                 color=0xE02B2B,
             )
             await context.send(embed=embed)
             return
         except discord.Forbidden:
             embed = discord.Embed(
-                description="I can't read the channel that post is in.",
+                description="No channel access to the post.",
                 color=0xE02B2B,
             )
             await context.send(embed=embed)
@@ -192,13 +158,13 @@ class Report(commands.Cog, name="report"):
             title.strip(),
             gm_ids,
             [player.id for player in players],
-            extra_links,
+            session_links[1:],
         )
 
         embed = discord.Embed(
             title=title.strip(),
-            url=link,
-            description="Session report saved.",
+            # url=link,
+            # description="Session report saved.",
             color=0x57F287,
         )
         embed.add_field(name="Timecode", value=timecode.strip() or "-", inline=True)
@@ -207,81 +173,26 @@ class Report(commands.Cog, name="report"):
             value=", ".join(f"<@{user_id}>" for user_id in gm_ids),
             inline=True,
         )
-        if extra_links:
-            embed.add_field(
-                name="Additional links" if len(extra_links) > 1 else "Additional link",
-                value="\n".join(extra_links)[:1024],
-                inline=False,
-            )
+        
         embed.add_field(
             name=f"Players ({len(players)})",
             value=", ".join(player.mention for player in players) or "None",
             inline=False,
         )
-        await context.send(embed=embed)
 
-    @commands.hybrid_command(
-        name="editreport",
-        description="Change the title or timecode of a saved session report.",
-    )
-    @app_commands.describe(
-        title="The new session title. Leave empty to keep it.",
-        timecode="The new timecode. Leave empty to keep it.",
-        link="Link to the report post.",
-    )
-    async def editreport(
-        self,
-        context: Context,
-        title: str | None = None,
-        timecode: str | None = None,
-        link: str | None = None,
-    ) -> None:
-        """
-        Changes the title and/or timecode of a saved session report. The post is given by its link,
-        or, for the prefix command, by replying to it.
-
-        :param context: The hybrid command context.
-        :param title: The new session title, or None to keep it.
-        :param timecode: The new timecode, or None to keep it.
-        :param link: The link to the report's message. If None, the message replied to is used.
-        """
-        title = title.strip() if title and title.strip() else None
-        timecode = timecode.strip() if timecode and timecode.strip() else None
-        if title is None and timecode is None:
-            embed = discord.Embed(
-                description="Give a new title, a new timecode, or both.", color=0xE02B2B
+        if session_links:
+            embed.add_field(
+                name="Session links",
+                value="\n".join(session_links)[:1024],
+                inline=False,
             )
-            await context.send(embed=embed)
-            return
-        post = await self.resolve_post(context, link)
-        if post is None:
-            return
-
-        # Reports are saved under the message's jump URL, so rebuild it the same way
-        link = "https://discord.com/channels/{}/{}/{}".format(*post)
-        old = await self.bot.database.update_session_report(link, title, timecode)
-        if old is None:
-            embed = discord.Embed(
-                description="There's no saved report for that post. Save it with `report` first.",
-                color=0xE02B2B,
+        else: 
+            embed.add_field(
+                name="Session links",
+                value=link,
+                inline=False,
             )
-            await context.send(embed=embed)
-            return
 
-        new_title = title or old['title']
-        new_timecode = timecode or old['timecode']
-        embed = discord.Embed(
-            title=new_title,
-            url=link,
-            description="Session report updated.",
-            color=0x57F287,
-        )
-        if title is not None and title != old['title']:
-            embed.add_field(name="Title", value=f"{old['title'] or '-'} → {new_title}", inline=False)
-        if timecode is not None and timecode != old['timecode']:
-            embed.add_field(name="Timecode", value=f"{old['timecode'] or '-'} → {new_timecode}", inline=False)
-        else:
-            embed.add_field(name="Timecode", value=new_timecode or "-", inline=False)
         await context.send(embed=embed)
 
     @commands.hybrid_command(
@@ -323,6 +234,79 @@ class Report(commands.Cog, name="report"):
             embed.set_footer(text=f"…and {len(lines) - len(shown)} more.")
         await context.send(embed=embed)
 
+
+    # Prefix only: it works by replying to the bot's report message, and slash commands can't be replies
+    @commands.command(
+        name="delete",
+        description="Delete a session report by replying to the bot's report message.",
+    )
+    async def delete(self, context: Context) -> None:
+        """
+        Deletes the session report shown in the bot's message this command replies to.
+        Only the report's GMs and members who can manage messages can delete it.
+
+        :param context: The command context.
+        """
+        reference = context.message.reference
+        if reference is None or reference.message_id is None:
+            embed = discord.Embed(
+                description="Reply to the bot's report message with this command.",
+                color=0xE02B2B,
+            )
+            await context.send(embed=embed)
+            return
+        try:
+            report_message = reference.resolved
+            if not isinstance(report_message, discord.Message):
+                report_message = await context.channel.fetch_message(reference.message_id)
+        except discord.NotFound:
+            embed = discord.Embed(description="That message no longer exists.", color=0xE02B2B)
+            await context.send(embed=embed)
+            return
+
+        # The report message holds the post's link, in its title link (older reports) or its fields
+        texts = [embed.url or "" for embed in report_message.embeds]
+        texts += [field.value or "" for embed in report_message.embeds for field in embed.fields]
+        match = None
+        if report_message.author.id == self.bot.user.id:
+            match = re.search(r"discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)", "\n".join(texts))
+        if match is None:
+            embed = discord.Embed(
+                description="That isn't a session report.",
+                color=0xE02B2B,
+            )
+            await context.send(embed=embed)
+            return
+        # Saved the same way as Message.jump_url, so a discordapp.com link still finds the report
+        link = "https://discord.com/channels/{}/{}/{}".format(*match.groups())
+
+        gm_ids = await self.bot.database.get_session_gms(link)
+        if gm_ids is None:
+            embed = discord.Embed(description="There is no saved report for that post.", color=0xE02B2B)
+            await context.send(embed=embed)
+            return
+        can_manage = isinstance(context.author, discord.Member) and context.channel.permissions_for(
+            context.author
+        ).manage_messages
+        if str(context.author.id) not in gm_ids and not can_manage:
+            embed = discord.Embed(
+                description="Only the session's GMs can delete this report.",
+                color=0xE02B2B,
+            )
+            await context.send(embed=embed)
+            return
+
+        await self.bot.database.delete_session_report(link)
+        # No confirmation message: the report message and the command both disappear instead
+        try:
+            await report_message.delete()
+            await context.message.delete()
+        except discord.HTTPException:
+            # Missing Manage Messages: the report is deleted anyway, so say so instead
+            embed = discord.Embed(description="Session report deleted.", color=0x57F287)
+            await context.send(embed=embed)
+        await context.message.delete()
+        
 
 async def setup(bot) -> None:
     await bot.add_cog(Report(bot))
