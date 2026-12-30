@@ -352,3 +352,121 @@ class DatabaseManager:
         )
         await self.connection.commit()
         return rows.rowcount > 0
+
+    async def register_user(self, user_id: int, alias: str, charname: str) -> None:
+        """
+        This function will register a user, or replace their alias and character name
+        if they are already registered.
+
+        :param user_id: The ID of the user.
+        :param alias: The alias of the user.
+        :param charname: The name of the user's character.
+        """
+        await self.connection.execute(
+            """INSERT INTO users(user_id, alias, charname) VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET alias=excluded.alias, charname=excluded.charname""",
+            (
+                user_id,
+                alias,
+                charname,
+            ),
+        )
+        await self.connection.commit()
+
+    async def save_session_report(
+        self,
+        server_id: int,
+        link: str,
+        timecode: str,
+        title: str,
+        gm_ids: list[int],
+        player_ids: list[int],
+        additional_links: list[str] | None = None,
+    ) -> None:
+        """
+        This function will save a session report with its participants,
+        replacing everything already saved for the same link.
+
+        :param server_id: The ID of the server the session was played in.
+        :param link: The link to the report's message.
+        :param timecode: The timecode of the session.
+        :param title: The title (session code) of the session.
+        :param gm_ids: The IDs of the users that ran the session.
+        :param player_ids: The IDs of the users that played in the session.
+            A GM may be one of them, and is then saved as both GM and player.
+        :param additional_links: The links to save with the report, or None for none.
+        """
+        participants = [(gm_id, "gm") for gm_id in dict.fromkeys(gm_ids)] + [
+            (player_id, "player") for player_id in dict.fromkeys(player_ids)
+        ]
+        try:
+            await self.connection.execute(
+                """INSERT INTO session_reports(server_id, link, timecode, title, additional_links) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(link) DO UPDATE SET
+                    server_id=excluded.server_id, timecode=excluded.timecode, title=excluded.title,
+                    additional_links=excluded.additional_links""",
+                (
+                    server_id,
+                    link,
+                    timecode,
+                    title,
+                    json.dumps(additional_links or []),
+                ),
+            )
+            await self.connection.execute(
+                "DELETE FROM session_participants WHERE session=?", (link,)
+            )
+            await self.connection.executemany(
+                "INSERT INTO session_participants(session, user, role) VALUES (?, ?, ?)",
+                [(link, user_id, role) for user_id, role in participants],
+            )
+            await self.connection.commit()
+        except Exception:
+            await self.connection.rollback()
+            raise
+
+    async def update_session_report(
+        self, link: str, title: str | None = None, timecode: str | None = None
+    ) -> dict[str, str] | None:
+        """
+        This function will change the title and/or timecode of a session report.
+
+        :param link: The link to the report's message.
+        :param title: The new title, or None to keep the current one.
+        :param timecode: The new timecode, or None to keep the current one.
+        :return: The report as {"title": ..., "timecode": ...} before the change, or None if there is no report for the link.
+        """
+        rows = await self.connection.execute(
+            "SELECT title, timecode FROM session_reports WHERE link=?", (link,)
+        )
+        async with rows as cursor:
+            result = await cursor.fetchone()
+        if result is None:
+            return None
+        await self.connection.execute(
+            "UPDATE session_reports SET title=COALESCE(?, title), timecode=COALESCE(?, timecode) WHERE link=?",
+            (
+                title,
+                timecode,
+                link,
+            ),
+        )
+        await self.connection.commit()
+        return {"title": result[0], "timecode": result[1]}
+
+    async def get_play_counts(self, server_id: int) -> list[tuple[str, int]]:
+        """
+        This function will count the sessions every user has played in as a player in a server.
+
+        :param server_id: The ID of the server to count the sessions of.
+        :return: (user ID, session count) for every user that played at least once, most sessions first.
+        """
+        rows = await self.connection.execute(
+            """SELECT participant.user, COUNT(*) AS sessions FROM session_participants AS participant
+            JOIN session_reports AS report ON report.link = participant.session
+            WHERE participant.role='player' AND report.server_id=?
+            GROUP BY participant.user ORDER BY sessions DESC, participant.user""",
+            (server_id,),
+        )
+        async with rows as cursor:
+            return [(row[0], row[1]) for row in await cursor.fetchall()]

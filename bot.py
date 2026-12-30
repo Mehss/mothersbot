@@ -18,6 +18,9 @@ import discord
 from discord.ext import commands, tasks
 from discord.ext.commands import Context
 from dotenv import load_dotenv
+import datetime
+from zoneinfo import ZoneInfo
+
 
 from database import DatabaseManager
 
@@ -194,12 +197,29 @@ class DiscordBot(commands.Bot):
                         f"Failed to load extension {extension}\n{exception}"
                     )
 
-    @tasks.loop(minutes=1.0)
+    def seconds_until(hours, minutes):
+        given_time = datetime.time(hours, minutes, tzinfo=ZoneInfo("Asia/Jakarta"))
+        now = datetime.datetime.now()
+        future_exec = datetime.datetime.combine(now, given_time)
+        if (future_exec - now).days < 0:  # If we are past the execution, it will take place tomorrow
+            future_exec = datetime.datetime.combine(now + datetime.timedelta(days=1), given_time) # days always >= 0
+
+        return (future_exec - now).total_seconds()
+
+    @tasks.loop(hours=24)
+    async def calendar_update(self) -> None:
+        """
+        Change the calendar date
+        """
+        statuses = ["Is Asleep"]
+        await self.change_presence(activity=discord.Game(random.choice(statuses)))
+
+    @tasks.loop(minutes=5.0)
     async def status_task(self) -> None:
         """
         Setup the game status task of the bot.
         """
-        statuses = ["with you!", "with Krypton!", "with humans!"]
+        statuses = ["Is Asleep"]
         await self.change_presence(activity=discord.Game(random.choice(statuses)))
 
     @status_task.before_loop
@@ -208,6 +228,29 @@ class DiscordBot(commands.Bot):
         Before starting the status changing task, we make sure the bot is ready
         """
         await self.wait_until_ready()
+
+    async def auto_sync(self) -> None:
+        """
+        Syncs the slash commands globally, so Discord shows exactly the commands of the loaded cogs,
+        then removes the per-server copies left by `sync guild`, so commands don't show up twice.
+        A failed sync is logged and doesn't stop the bot from starting.
+        """
+        try:
+            synced = await self.tree.sync()
+            self.logger.info(f"Synced {len(synced)} slash commands globally")
+        except discord.HTTPException as e:
+            self.logger.error(f"Failed to sync slash commands globally\n{type(e).__name__}: {e}")
+
+        # The guild cache isn't filled yet in setup_hook, so ask Discord for the servers
+        async for guild in self.fetch_guilds(limit=None):
+            try:
+                self.tree.clear_commands(guild=guild)
+                await self.tree.sync(guild=guild)
+            except discord.HTTPException as e:
+                self.logger.error(
+                    f"Failed to unsync slash commands in {guild.name} (ID: {guild.id})\n{type(e).__name__}: {e}"
+                )
+        self.logger.info("Removed per-server slash commands")
 
     async def setup_hook(self) -> None:
         """
@@ -222,6 +265,7 @@ class DiscordBot(commands.Bot):
         self.logger.info("-------------------")
         await self.init_db()
         await self.load_cogs()
+        await self.auto_sync()
         self.status_task.start()
         self.database = DatabaseManager(
             connection=await aiosqlite.connect(
